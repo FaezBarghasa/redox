@@ -35,6 +35,7 @@ tui = ["ratatui", "ansi-to-tui", "strip-ansi-escapes"]
 
 [dependencies]
 anyhow = "1"
+globset = "0.4"
 blake3 = "1.8"
 libc = "0.2"
 ignore = "0.4"

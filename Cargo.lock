@@ -1004,6 +1004,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "filedescriptor",
+ "globset",
  "ignore",
  "libc",
  "object",
