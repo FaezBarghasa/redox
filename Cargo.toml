@@ -13,11 +13,15 @@ path = "src/bin/cookbook_redoxer.rs"
 
 [[bin]]
 name = "repo"
-path = "src/bin/repo.rs"
+path = "src/bin/repo/main.rs"
 
 [[bin]]
 name = "repo_builder"
 path = "src/bin/repo_builder.rs"
+
+[[bin]]
+name = "repo_editor"
+path = "src/bin/repo_editor/main.rs"
 
 [lib]
 name = "cookbook"
@@ -27,15 +31,23 @@ doctest = false
 [features]
 #TODO: Actually make without tui feature works
 default = ["tui"]
-tui = ["ratatui", "ansi-to-tui", "filedescriptor", "strip-ansi-escapes"]
+tui = ["ratatui", "ansi-to-tui", "strip-ansi-escapes"]
 
 [dependencies]
+<<<<<<< HEAD
 anyhow = "1"
 blake3 = "1.8"
 libc = "0.2"
 ignore = "0.4"
 object = { version = "0.41.0", features = ["build_core"] }
 pbr = "1.0.2"
+=======
+blake3 = "1"
+globset = "0.4"
+libc = "0.2"
+ignore = "0.4"
+object = { version = "0.38", features = ["build_core"] }
+>>>>>>> upstream/master
 pkgar = { git = "https://gitlab.redox-os.org/redox-os/pkgar.git" }
 pkgar-core = { git = "https://gitlab.redox-os.org/redox-os/pkgar.git" }
 pkgar-keys = { git = "https://gitlab.redox-os.org/redox-os/pkgar.git" }
@@ -43,16 +55,29 @@ redox-pkg = { git = "https://gitlab.redox-os.org/redox-os/pkgutils.git", default
 redox_installer = { git = "https://gitlab.redox-os.org/redox-os/installer.git", default-features = false }
 redoxer = { git = "https://gitlab.redox-os.org/redox-os/redoxer.git", default-features = false }
 regex = "1.11"
+<<<<<<< HEAD
 serde = { version = "1.0", features = ["derive"] }
 termion = "4"
 toml = "1.2.3+spec-1.1.0"
 walkdir = "2.3.1"
 filedescriptor = { version = "0.8.3", optional = true }
 ansi-to-tui = { version = "8.0.1", optional = true }
+=======
+serde = { version = "1", features = ["derive"] }
+termion = "4"
+toml = "1"
+walkdir = "2.3.1"
+ansi-to-tui = { version = "8", optional = true }
+>>>>>>> upstream/master
 strip-ansi-escapes = { version = "0.2.1", optional = true }
+serde_json = "1"
 
 [dependencies.ratatui]
+<<<<<<< HEAD
 version = "0.30.2"
+=======
+version = "0.30"
+>>>>>>> upstream/master
 default-features = false
 features = ["termion"]
 optional = true

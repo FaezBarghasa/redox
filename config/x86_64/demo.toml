@@ -5,46 +5,63 @@ include = ["../desktop.toml"]
 # General settings
 [general]
 # Filesystem size in MiB
-filesystem_size = 1536
+filesystem_size = 3000
 
 # Package settings
 [packages]
+
 # GUI Apps
+cosmic-monitor = {}
+cosmic-reader = {}
 periodictable = {}
+servo = {}
+webkitgtk3 = {}
 
 # GUI Data
 intel-one-mono = {}
 
-# Shell Apps
-bottom = {}
-curl = {}
-git = {}
+# Terminal Apps
+gawk = {}
 gnu-grep = {}
 htop = {}
 ripgrep = {}
-sodium = {}
 terminfo = {}
 vim = {}
+wget = {}
+
+# Emulators
+dosbox = {}
+mednafen = {}
+flycast = {}
 
 # Games
-dosbox = {}
 freedoom = {}
 neverball = {}
 prboom = {}
 redox-games = {}
 sopwith = {}
-# syobonaction = {} # linking errors
+syobonaction = {}
 
 # Demos
-acid = {}
-# nushell = {}
+gtk3 = {}
+nushell = {}
 orbclient = {}
 pixelcannon = {}
 rodioplay = {}
-# gears = {} # sccache issue
+gears = {}
+sdl2-gears = {}
+iced = {}
+ratatui = {}
+softbuffer = {}
 
 # MIDI
 freepats = {}
+
+[[files]]
+path = "/usr/lib/init.d/20_glib"
+data = """
+glib-compile-schemas /usr/share/glib-2.0/schemas/
+"""
 
 [[files]]
 path = "/home/user/Welcome.txt"

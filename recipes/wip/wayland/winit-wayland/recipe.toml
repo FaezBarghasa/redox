@@ -1,0 +1,17 @@
+#TODO fix bad wayland performance
+[source]
+git = "https://github.com/jackpot51/winit.git"
+branch = "redox-wayland"
+shallow_clone = true
+[build]
+dependencies = [
+    "libwayland"
+]
+template = "cargo"
+cargoexamples = [
+    "child_window",
+    "control_flow",
+    "pump_events",
+    "run_on_demand",
+    "window",
+]

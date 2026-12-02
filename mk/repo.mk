@@ -1,40 +1,89 @@
 # Configuration file for recipe commands
 
-$(REPO_TAG): prefix $(FILESYSTEM_CONFIG) | $(FSTOOLS_TAG) $(CONTAINER_TAG)
+$(REPO_TAG): prefix $(FILESYSTEM_CONFIG) | $(FSTOOLS) $(FSTOOLS_TAG) $(CONTAINER_TAG)
+	$(MAKE) cook
+
+# Internal command for rebuild (this is PHONY; use make rebuild if possible)
+cook:
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
 else
+	mkdir -p $(BUILD)
 	export PATH="$(PREFIX_PATH):$$PATH" && \
 	export COOKBOOK_HOST_SYSROOT="$(ROOT)/$(PREFIX_INSTALL)" && \
-	./target/release/repo cook $(COOKBOOK_OPTS) --with-package-deps
-	mkdir -p $(BUILD)
-	touch $@
+	$(REPO_BIN) cook $(COOKBOOK_OPTS) --with-package-deps
+	touch $(REPO_TAG)
 endif
 
 comma := ,
 
-# List all recipes in a tree fashion specified by the filesystem config
-tree: $(FSTOOLS_TAG) $(CONTAINER_TAG)
+# List all recipes in a cook-tree fashion specified by the filesystem config
+repo-tree: $(FSTOOLS_TAG) $(CONTAINER_TAG)
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
 else
-	@./target/release/repo tree $(COOKBOOK_OPTS) --with-package-deps
+	@$(REPO_BIN) cook-list $(COOKBOOK_OPTS) --with-package-deps
+endif
+
+# List all recipes in a push-tree fashion specified by the filesystem config
+image-tree: $(FSTOOLS_TAG) $(CONTAINER_TAG)
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	@$(REPO_BIN) push-list $(COOKBOOK_OPTS)
+endif
+
+# Clean specific target to all recipes, similar to repo_clean but more specific
+repo_clean_target: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) clean-target --all
 endif
 
 # Fetch all recipes source or binary from filesystem config
-fetch: $(FSTOOLS_TAG) FORCE
+fetch: prefix $(FSTOOLS_TAG) FORCE
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
 else
-	@./target/release/repo fetch $(COOKBOOK_OPTS) --with-package-deps
+	rm -f $(REPO_TAG)
+	export PATH="$(PREFIX_PATH):$$PATH" && \
+	export COOKBOOK_HOST_SYSROOT="$(ROOT)/$(PREFIX_INSTALL)" && \
+	$(REPO_BIN) fetch $(COOKBOOK_OPTS) --with-package-deps
+endif
+
+# Unfetch and clean all recipes source or binary from filesystem config
+unfetch: prefix $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) unfetch $(COOKBOOK_OPTS) --with-package-deps
+endif
+
+# Fetch Cargo dependencies for the cookbook tool (needed for REPO_OFFLINE=1 builds)
+cargo-fetch: FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(HOST_CARGO) fetch --manifest-path Cargo.toml --locked
 endif
 
 # Find recipe for one or more targets separated by comma
 find.%: $(FSTOOLS_TAG) FORCE
 ifeq ($(PODMAN_BUILD),1)
+	@$(PODMAN_RUN) make $@
+else
+	@$(REPO_BIN) find $(foreach f,$(subst $(comma), ,$*),$(f))
+endif
+
+# Invoke clean for relibc in recipe and relibc in sysroot
+c.relibc: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
 else
-	@./target/release/repo find $(foreach f,$(subst $(comma), ,$*),$(f))
+	$(REPO_BIN) clean relibc
+	rm -rf $(PREFIX)/relibc-install $(PREFIX)/sysroot
+	@echo "\033[1;36;49mSysroot cleaned\033[0m"
 endif
 
 # Invoke clean for one or more targets separated by comma
@@ -42,7 +91,7 @@ c.%: $(FSTOOLS_TAG) FORCE
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
 else
-	./target/release/repo clean $(foreach f,$(subst $(comma), ,$*),$(f))
+	$(REPO_BIN) clean $(foreach f,$(subst $(comma), ,$*),$(f))
 endif
 
 # Invoke fetch for one or more targets separated by comma
@@ -52,17 +101,25 @@ ifeq ($(PODMAN_BUILD),1)
 else
 	export PATH="$(PREFIX_PATH):$$PATH" && \
 	export COOKBOOK_HOST_SYSROOT="$(ROOT)/$(PREFIX_INSTALL)" && \
-	./target/release/repo fetch $(foreach f,$(subst $(comma), ,$*),$(f)) $(COOKBOOK_OPTS)
+	$(REPO_BIN) fetch $(foreach f,$(subst $(comma), ,$*),$(f)) $(COOKBOOK_OPTS)
 endif
 
-# Invoke repo.sh for one or more targets separated by comma
-r.%: $(FSTOOLS_TAG) FORCE
+# Invoke cook for one or more targets separated by comma
+r.%: prefix $(FSTOOLS_TAG) FORCE
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
 else
 	export PATH="$(PREFIX_PATH):$$PATH" && \
 	export COOKBOOK_HOST_SYSROOT="$(ROOT)/$(PREFIX_INSTALL)" && \
-	./target/release/repo cook $(foreach f,$(subst $(comma), ,$*),$(f)) $(COOKBOOK_OPTS)
+	$(REPO_BIN) cook $(foreach f,$(subst $(comma), ,$*),$(f)) $(COOKBOOK_OPTS)
+endif
+
+# Show what to cook
+rt.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) cook-list $(foreach f,$(subst $(comma), ,$*),$(f)) $(COOKBOOK_OPTS)
 endif
 
 MOUNTED_TAG=$(MOUNT_DIR)~
@@ -80,21 +137,25 @@ endif
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@ ALLOW_FSTOOLS=$(FSTOOLS_IN_PODMAN)
 else
-	./target/release/repo push $(foreach f,$(subst $(comma), ,$*),$(f)) "--sysroot=$(MOUNT_DIR)"
+	$(REPO_BIN) push $(foreach f,$(subst $(comma), ,$*),$(f)) "--sysroot=$(MOUNT_DIR)" $(COOKBOOK_OPTS)
 endif
 ifeq ($(ALLOW_FSTOOLS),1)
 	@if [ -f $(MOUNTED_TAG) ]; then \
-		$(MAKE) unmount && rm -f $(MOUNTED_TAG) && echo "Filesystem unmounted"; \
-	else echo "Not unmounting by ourself, don't forget to do it"; \
+		$(MAKE) unmount && rm -f $(MOUNTED_TAG); \
+	else echo "\033[0;33;49mNot unmounting by ourself, don't forget to do it\033[0m"; \
 	fi
 endif
 
-# Push compiled package with their package dependencies
-pp.%: $(FSTOOLS_TAG) FORCE
-	$(MAKE) p.$*,--with-package-deps
+# Show what to push
+pt.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) push-list $(foreach f,$(subst $(comma), ,$*),$(f)) $(COOKBOOK_OPTS)
+endif
 
 # Push all recipes specified by the filesystem config
-push: $(FSTOOLS_TAG) FORCE
+push: $(REPO_TAG) $(FSTOOLS_TAG) FORCE
 ifeq ($(ALLOW_FSTOOLS),1)
 	@rm -f $(MOUNTED_TAG)
 	@if [ ! -d "$(MOUNT_DIR)" ]; then \
@@ -105,24 +166,29 @@ endif
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@ ALLOW_FSTOOLS=$(FSTOOLS_IN_PODMAN)
 else
-	./target/release/repo push $(COOKBOOK_OPTS) --with-package-deps "--sysroot=$(MOUNT_DIR)"
+	$(REPO_BIN) push $(COOKBOOK_OPTS) --with-package-deps "--sysroot=$(MOUNT_DIR)"
 endif
 ifeq ($(ALLOW_FSTOOLS),1)
 	@if [ -f $(MOUNTED_TAG) ]; then \
-		$(MAKE) unmount && rm -f $(MOUNTED_TAG) && echo "Filesystem unmounted"; \
-	else echo "Not unmounting by ourself, don't forget to do it"; \
+		$(MAKE) unmount && rm -f $(MOUNTED_TAG); \
+	else echo "\033[1;33;49mNot unmounting by ourself, don't forget to do it\033[0m"; \
 	fi
 endif
+
+# Rebuild and push all recipes specified by the filesystem config
+rebuild-push: $(FSTOOLS_TAG) FORCE
+	$(MAKE) cook
+	$(MAKE) push
 
 # Invoke unfetch for one or more targets separated by comma
 u.%: $(FSTOOLS_TAG) FORCE
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
 else
-	./target/release/repo unfetch $(foreach f,$(subst $(comma), ,$*),$(f))
+	$(REPO_BIN) unfetch $(foreach f,$(subst $(comma), ,$*),$(f))
 endif
 
-# Invoke clean, and repo.sh for one of more targets separated by comma
+# Invoke clean, and rebuild for one of more targets separated by comma
 cr.%: $(FSTOOLS_TAG) FORCE
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
@@ -131,7 +197,7 @@ else
 	$(MAKE) r.$*
 endif
 
-# Invoke unfetch, clean, and repo.sh for one or more targets separated by comma
+# Invoke unfetch, clean, and rebuild for one or more targets separated by comma
 ucr.%: $(FSTOOLS_TAG) FORCE
 ifeq ($(PODMAN_BUILD),1)
 	$(PODMAN_RUN) make $@
@@ -158,21 +224,174 @@ else
 	$(MAKE) f.$*
 endif
 
-# Invoke repo.sh and push for one of more targets separated by comma
+# Invoke rebuild and push for one of more targets separated by comma
 # Don't use podman here, as the p target cannot mount inside podman
 rp.%: $(FSTOOLS_TAG) FORCE
-	$(MAKE) r.$*
+	$(MAKE) r.$*,--with-package-deps
 	$(MAKE) p.$*
 
-# Invoke clean, repo.sh and push for one of more targets separated by comma
+# Invoke clean, rebuild and push for one of more targets separated by comma
 crp.%: $(FSTOOLS_TAG) FORCE
-	$(MAKE) cr.$*
+	$(MAKE) cr.$*,--with-package-deps
 	$(MAKE) p.$*
 
-# Invoke unfetch. clean, repo.sh and push for one of more targets separated by comma
+# Invoke unfetch. clean, rebuild and push for one of more targets separated by comma
 ucrp.%: $(FSTOOLS_TAG) FORCE
-	$(MAKE) ucr.$*
+	$(MAKE) ucr.$*,--with-package-deps
 	$(MAKE) p.$*
+
+DESTDIR?=/
+
+# Install all recipes specified by the filesystem config
+install:
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) push $(COOKBOOK_OPTS) --no-metadata --with-package-deps "--sysroot=$(DESTDIR)"
+endif
+
+# Rebuild and install all recipes specified by the filesystem config
+rebuild-install: $(FSTOOLS_TAG) FORCE
+	$(MAKE) repo
+	$(MAKE) install
+
+i.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) push $* $(COOKBOOK_OPTS) --no-metadata --with-package-deps "--sysroot=$(DESTDIR)"
+endif
+
+# Invoke rebuild and install for one of more targets separated by comma
+ri.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) r.$*,--with-package-deps
+	$(MAKE) i.$*
+
+# Invoke clean, rebuild and install for one of more targets separated by comma
+cri.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) cr.$*,--with-package-deps
+	$(MAKE) i.$*
+
+# Invoke unfetch. clean, rebuild and install for one of more targets separated by comma
+ucri.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) ucr.$*,--with-package-deps
+	$(MAKE) i.$*
+
+# Set recipe rule to "binary" then invoke clean
+bc.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+ifeq ($(REPO_BINARY),0)
+# if explicitly set REPO_BINARY=0 (as opposed to leave it empty), this prevent dependencies to update
+	$(REPO_BIN) change-rule-local --set-rule=binary $(foreach f,$(subst $(comma), ,$*),$(f))
+else
+	$(REPO_BIN) change-rule --set-rule=binary $(foreach f,$(subst $(comma), ,$*),$(f)) --with-package-deps
+endif
+endif
+
+# Set recipe rule to "source" then invoke clean
+sc.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+ifeq ($(REPO_BINARY),1)
+# if explicitly set REPO_BINARY=1, this prevent dependencies to update
+	$(REPO_BIN) change-rule-local --set-rule=source $(foreach f,$(subst $(comma), ,$*),$(f))
+else
+	$(REPO_BIN) change-rule --set-rule=source $(foreach f,$(subst $(comma), ,$*),$(f)) --with-package-deps
+endif
+endif
+
+# Set specific recipe rule to "local" then invoke clean
+lc.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) change-rule-local --set-rule=local $(foreach f,$(subst $(comma), ,$*),$(f))
+endif
+
+# Set specific recipe rule to "ignore" then invoke clean
+nc.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) change-rule-local --set-rule=ignore $(foreach f,$(subst $(comma), ,$*),$(f))
+endif
+
+# Reset recipe rule then invoke clean
+cc.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) change-rule --unset $(foreach f,$(subst $(comma), ,$*),$(f)) --with-package-deps
+endif
+
+# Set recipe rule to "binary" then invoke clean and rebuild
+bcr.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) bc.$*
+	$(MAKE) r.$*,--with-package-deps
+
+# Set recipe rule to "source" then invoke clean and rebuild
+scr.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) sc.$*
+	$(MAKE) r.$*,--with-package-deps
+
+# Set specific recipe rule to "local" then invoke clean and rebuild
+lcr.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) lc.$*
+	$(MAKE) r.$*
+
+# Set specific recipe rule to "ignore" then invoke clean and rebuild
+ncr.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) nc.$*
+	$(MAKE) r.$*
+
+# Set recipe rule to "binary" then invoke clean, rebuild and push
+bcrp.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) bcr.$*
+	$(MAKE) p.$*
+
+# Set recipe rule to "source" then invoke clean, rebuild and push
+scrp.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) scr.$*
+	$(MAKE) p.$*
+
+# Set specific recipe rule to "local" then invoke clean, rebuild and push
+lcrp.%: $(FSTOOLS_TAG) FORCE
+	$(MAKE) lcr.$*
+	$(MAKE) p.$*
+
+# Save current git rev for next recipe fetch, locking git recipes frozen in time
+repo-lock: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) capture-rev $(COOKBOOK_OPTS) --with-package-deps
+endif
+
+# Undo repo-lock, allowing git recipes to get updated by next recipe fetch
+repo-unlock: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+else
+	$(REPO_BIN) capture-rev $(COOKBOOK_OPTS) --unset --with-package-deps
+endif
+
+# Like repo-lock, but also checking out the specified git rev.
+# Revert this operation by "git checkout master" "make pull" then "make repo-unlock".
+# Will not work if rolling back to a commit before 2026.
+repo-rollback.%: $(FSTOOLS_TAG) FORCE
+ifeq ($(PODMAN_BUILD),1)
+	$(PODMAN_RUN) make $@
+# have to be done otherwise podman will rebuild
+	touch $(CONTAINER_TAG)
+else
+	git checkout $*
+	$(REPO_BIN) capture-rev $(COOKBOOK_OPTS) --rollback --with-package-deps
+endif
+# have to be done otherwise cookbook will rebuild
+	touch $(FSTOOLS_TAG)
 
 export DEBUG_BIN?=
 

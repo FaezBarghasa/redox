@@ -5,22 +5,25 @@ include = ["demo.toml"]
 # General settings
 [general]
 # Filesystem size in MiB
-filesystem_size = 8192
+filesystem_size = 16384
 
 # Package settings
 [packages]
-# apps
+
+# GUI Apps
 #boxedwine = {}
-cosmic-player = {}
-cosmic-reader = {}
-#cosmic-settings = {} # requires recvmsg/sendmsg
-#cosmic-store = {} # requires recvmsg/sendmsg
-cosmic-term = {}
-cosmic-text = {}
+#cosmic-player = {}
+#cosmic-settings = {}
+#cosmic-store = {}
 #qemu = {} # not building
 schismtracker = {}
 
-# cli
+# GUI Data
+jeremy = {}
+noto-color-emoji = {}
+ttf-hack = {}
+
+# Terminal Apps
 cleye = {}
 ffmpeg6 = {}
 lua54 = {}
@@ -33,48 +36,22 @@ sed = {}
 shellharden = {}
 xz = {}
 
-# demos
-#cairodemo = {}
-#cmatrix = {} # addwstr
-cpal = {}
-gears = {}
-glutin = {}
-#hematite = {} # not building
-iced = {}
-libcosmic = {}
-osdemo = {} # does not show anything
-#pathfinder = {} # not building
-procedural-wallpapers-rs = {}
-#rust-cairo = {}
-#rust-cairo-demo = {}
-sdl2-gears = {}
-vttest = {}
-#webrender = {}
-winit = {}
+# Emulators
+mgba = {}
+#retroarch = {} # need to package cores
+rs-nes = {} # need game for testing
+rust64 = {} # need roms
+rustual-boy = {} # need game for testing
+scummvm = {} # need game for testing
+#vice = {} # broken on new toolchain
 
-# dev
-autoconf = {}
-automake = {}
-cargo = {}
-cookbook = {}
-gcc13 = {}
-gnu-binutils = {}
-gnu-make = {}
-nasm = {}
-patch = {}
-pkg-config = {}
-rust = {}
-#rustpython = {}
-
-# games
+# Games
 devilutionx = {}
 eduke32 = {}
-flycast = {}
 freeciv = {}
 gigalomania = {}
-#love = {} # not building
-mednafen = {}
-mgba = {}
+love = {}
+mednaffe = {}
 openjazz = {}
 openjk = {}
 openttd = {}
@@ -82,21 +59,38 @@ openttd-opengfx = {}
 openttd-openmsx = {}
 openttd-opensfx = {}
 quakespasm = {}
-#retroarch = {} # need to package cores
-rs-nes = {} # need game for testing
-rust64 = {} # need roms
-rustual-boy = {} # need game for testing
-scummvm = {} # need game for testing
-#sm64ex = {} # not building
+sm64ex = {}
 #spacecadetpinball = {} # not building
-#syobonaction = {}
-#vice = {} # broken on new toolchain
 #vvvvvv = {} # cannot find -lgcc_s
 
-# stuff
+# Demos
+#cairodemo = {}
+cmatrix = {}
+cpal = {}
+#glutin = {}
+#hematite = {} # not building
+#libcosmic = {}
+#osdemo = {} # does not show anything
+#pathfinder = {} # not building
+procedural-wallpapers-rs = {}
+#rust-cairo = {}
+#rust-cairo-demo = {}
+vttest = {}
+#webrender = {}
+winit = {}
+
+# MIDI
 generaluser-gs = {}
-jeremy = {}
-libc-bench = {}
-noto-color-emoji = {}
 timidity = {}
-ttf-hack = {}
+
+# Development
+autoconf = {}
+automake = {}
+#cookbook = {}
+gcc13 = {}
+gnu-binutils = {}
+gnu-make = {}
+nasm = {}
+patch = {}
+pkg-config = {}
+#rust = {}

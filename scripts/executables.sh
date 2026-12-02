@@ -37,7 +37,7 @@ done
 
 if [ -z "$recipes" ]
 then
-    recipes="$(target/release/list_recipes)"
+    recipes="$(target/release/repo repo-list --all-compiled --display=path)"
 fi
 
 for recipe in $recipes
@@ -45,10 +45,10 @@ do
     if [[ "$recipe" == *\/* ]]
     then
         recipe_name="$(basename $recipe)"
-        recipe_path="recipes/$recipe"
+        recipe_path="$recipe"
     else
         recipe_name="$recipe"
-        recipe_path="$(target/release/find_recipe $recipe_name)"
+        recipe_path="$(target/release/repo find $recipe_name)"
     fi
     
     for command in $(find "$recipe_path/target/$target/stage/usr/bin" -type f 2> /dev/null) \

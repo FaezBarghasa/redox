@@ -42,7 +42,7 @@ else
 endif # CONTAINER_TAG
 else
 ifneq ($(NOT_ON_PODMAN),1)
-	$(MAKE) c.--all
+	$(MAKE) repo_clean
 	-$(FUMOUNT) $(BUILD)/filesystem/ || true
 	-$(FUMOUNT) /tmp/redox_installer/ || true
 endif # NOT_ON_PODMAN
@@ -61,7 +61,7 @@ else
 endif # CONTAINER_TAG
 else
 ifneq ($(NOT_ON_PODMAN),1)
-	$(MAKE) u.--all
+	$(MAKE) fetch_clean
 endif # NOT_ON_PODMAN
 	$(MAKE) clean NOT_ON_PODMAN=1
 endif # PODMAN_BUILD
@@ -70,7 +70,15 @@ pull:
 	git pull
 	rm -f $(FSTOOLS_TAG)
 
+cookbook:
+	rm -f $(FSTOOLS_TAG)
+	$(MAKE) $(FSTOOLS_TAG)
+
 repo: $(BUILD)/repo.tag
+
+repo_clean: c.--all
+
+fetch_clean: u.--all
 
 # Podman build recipes and vars
 include mk/podman.mk
@@ -88,8 +96,10 @@ include mk/repo.mk
 include mk/disk.mk
 
 # Emulation recipes
+include mk/virtiofs.mk
 include mk/qemu.mk
 include mk/virtualbox.mk
+include mk/ch.mk
 
 # CI
 include mk/ci.mk
@@ -101,6 +111,12 @@ else
 	export PATH="$(PREFIX_PATH):$$PATH" && \
 	bash
 endif
+
+setenv: FORCE
+	@echo export ARCH='$(ARCH)'
+	@echo export BOARD='$(BOARD)'
+	@echo export CONFIG_NAME='$(CONFIG_NAME)'
+	@echo BUILD='$(BUILD)'
 
 export RUST_GDB=gdb-multiarch # Necessary when debugging for another architecture than the host
 GDB_KERNEL_FILE=recipes/core/kernel/target/$(TARGET)/build/kernel.sym
@@ -123,3 +139,53 @@ FORCE:
 # Wireshark
 wireshark: FORCE
 	wireshark $(BUILD)/network.pcap
+
+KPROF_KERNEL_BINARY?=recipes/core/profiling-kernel/target/$(TARGET)/build/kernel
+KPROF_KERNEL_SYM?=$(BUILD)/flamegraph/kernel-syms.txt
+KPROF_OUTPUT_TXT?=$(BUILD)/filesystem/home/root/kprof.txt
+KPROF_PERF_SVG?=$(BUILD)/flamegraph/kflamegraph.svg
+KPROF_PROCESSED_OUTPUT?=$(BUILD)/flamegraph/processed.txt
+KPROF_COLLAPSED_OUTPUT?=$(BUILD)/flamegraph/collapsed.txt
+# XXX: This assumes the TSC is invariant, that the value for cpu0 is the same as for all other CPUs, and that the value from ACPI actually reflects the TSC rate. It also only works on Linux.
+KPROF_CPU_GHZ?=$(shell (cat /sys/devices/system/cpu/cpu0/acpi_cppc/nominal_freq || echo 3400) | xargs echo "0.001 *" | bc)
+# See https://gitlab.redox-os.org/redox-os/kprofiling/-/blob/master/src/main.rs?ref_type=heads#L16-L18
+# Set e.g. to "xo" to show individual instruction offsets
+KPROF_OPTIONS?=u
+# for example, set --reverse to get a reverse flamegraph
+KPROF_FLAMEGRAPH_OPTIONS?=
+
+.PHONY: flamegraph rotate-flamegraph differential-flamegraph acid-output rotate-acid-output compare-acid-output
+
+rotate-flamegraph:
+	mkdir -p "$(BUILD)"
+	rm -rf "$(BUILD)/flamegraph.old"
+	mv "$(BUILD)/flamegraph" "$(BUILD)/flamegraph.old" || true
+
+flamegraph:
+	mkdir -p $(BUILD)/flamegraph
+	make unmount
+	make mount
+	nm -CS $(KPROF_KERNEL_BINARY) >$(KPROF_KERNEL_SYM)
+	redox-kprofiling $(KPROF_OUTPUT_TXT) $(KPROF_KERNEL_SYM) $(KPROF_OPTIONS) $(KPROF_CPU_GHZ) >$(KPROF_PROCESSED_OUTPUT)
+	make unmount
+	inferno-collapse-perf <$(KPROF_PROCESSED_OUTPUT) >$(KPROF_COLLAPSED_OUTPUT)
+	inferno-flamegraph $(KPROF_FLAMEGRAPH_OPTIONS) <$(KPROF_COLLAPSED_OUTPUT) >$(KPROF_PERF_SVG)
+
+differential-flamegraph:
+	inferno-diff-folded $(BUILD)/flamegraph/collapsed.txt $(BUILD)/flamegraph.old/collapsed.txt >$(BUILD)/flamegraph/differential.txt
+	inferno-flamegraph $(KPROF_FLAMEGRAPH_OPTIONS) <$(BUILD)/flamegraph/differential.txt >$(BUILD)/flamegraph/differential.svg
+
+acid-output:
+	mkdir -p $(BUILD)/acid-output
+	make unmount
+	make mount
+	cp $(BUILD)/filesystem/home/root/acid.txt $(BUILD)/acid-output/output.txt
+	make unmount
+
+rotate-acid-output:
+	mkdir -p "$(BUILD)"
+	rm -rf "$(BUILD)/acid-output.old"
+	mv "$(BUILD)/acid-output" "$(BUILD)/acid-output.old" || true
+
+compare-acid-output:
+	./recipes/tests/acid/source/bench_compare.py $(BUILD)/acid-output.old/output.txt $(BUILD)/acid-output/output.txt

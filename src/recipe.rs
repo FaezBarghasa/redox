@@ -5,17 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pkg::{PackageName, package::PackageError, recipes};
+use pkg::{PackageError, PackageName};
 use regex::Regex;
-use serde::{
-    Deserialize, Serialize,
-    de::{Error as DeErrorT, value::Error as DeError},
-};
+use serde::{Deserialize, Serialize};
 
-use crate::{WALK_DEPTH, cook::package::package_target};
+use crate::{WALK_DEPTH, bail_other_err, cook::package as cook_package, staged_pkg};
 
 /// Specifies how to download the source for a recipe
-#[derive(Debug, Clone, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum SourceRecipe {
     /// Reuse the source directory of another package
@@ -43,8 +40,7 @@ pub enum SourceRecipe {
         /// The optional revision of the git repository to use for builds. Please specify for
         /// reproducible builds
         rev: Option<String>,
-        /// The optional config to run as shallow fetch. Only use this for heavy git like "rust"
-        /// This will disable recipe autofetching because of its cost on git server
+        /// The optional config to clone with treeless clone. Default is true if "rev" added
         shallow_clone: Option<bool>,
         /// A list of patch files to apply to the source
         #[serde(default)]
@@ -67,32 +63,14 @@ pub enum SourceRecipe {
     },
 }
 
-impl SourceRecipe {
-    pub fn guess_version(&self) -> Option<String> {
-        match self {
-            SourceRecipe::Tar {
-                tar,
-                blake3: _,
-                patches: _,
-                script: _,
-            } => {
-                let re = Regex::new(r"\d+\.\d+\.\d+").unwrap();
-                if let Some(arm) = re.captures(&tar) {
-                    return Some(arm.get(0).unwrap().as_str().to_string());
-                }
-                None
-            }
-            _ => None,
-        }
-    }
-}
-
 /// Specifies how to build a recipe
 #[derive(Debug, Clone, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "template")]
+#[derive(Default)]
 pub enum BuildKind {
     /// Will not build (for meta packages)
     #[serde(rename = "none")]
+    #[default]
     None,
     /// Will download compiled package from remote
     #[serde(rename = "remote")]
@@ -100,10 +78,26 @@ pub enum BuildKind {
     /// Will build and install using cargo
     #[serde(rename = "cargo")]
     Cargo {
+        /// Path relative to source dir, where to run Cargo
         #[serde(default)]
-        package_path: Option<String>,
+        cargopath: Option<String>,
+        /// Additional flags to cargo
         #[serde(default)]
-        cargoflags: String,
+        cargoflags: Vec<String>,
+        /// List of packages to build, if Cargo.toml is a workspace.
+        /// Binary names will not be prefixed.
+        #[serde(default)]
+        cargopackages: Vec<String>,
+        /// List of examples to build, if there's an "examples" dir.
+        /// Binary names will be prefixed.
+        #[serde(default)]
+        cargoexamples: Vec<String>,
+        /// whether to remove --locked, common for libraries.
+        #[serde(default)]
+        clearlocked: bool,
+        /// whether to force prefix packages with recipe name
+        #[serde(default)]
+        cargopackagesprefixed: bool,
     },
     /// Will build and install using configure and make
     #[serde(rename = "configure")]
@@ -123,46 +117,81 @@ pub enum BuildKind {
         #[serde(default)]
         mesonflags: Vec<String>,
     },
+    /// Will build and install using python pip
+    #[serde(rename = "python")]
+    Python {
+        #[serde(default)]
+        pyprojectpath: Option<String>,
+        #[serde(default)]
+        pipflags: Vec<String>,
+        /// Some recipes need to run setup.py,
+        /// other does not allow running setup.py.
+        /// This defaults to not run setup.py, but if build result in error,
+        /// like "invalid command 'dist_info'", set this on.
+        #[serde(default)]
+        legacysetup: bool,
+    },
     /// Will build and install using custom commands
     #[serde(rename = "custom")]
     Custom { script: String },
 }
 
-impl Default for BuildKind {
-    fn default() -> Self {
-        BuildKind::None
-    }
-}
-
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct BuildRecipe {
-    #[serde(flatten, default)]
+    #[serde(flatten)]
     pub kind: BuildKind,
-    #[serde(default)]
     pub dependencies: Vec<PackageName>,
-    #[serde(default, rename = "dev-dependencies")]
+    pub compiler: Option<BuildCompiler>,
+    #[serde(rename = "dev-dependencies")]
     pub dev_dependencies: Vec<PackageName>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct PackageRecipe {
-    #[serde(default)]
     pub dependencies: Vec<PackageName>,
-    #[serde(default)]
     pub version: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct OptionalPackageRecipe {
+    pub name: String,
+    pub dependencies: Vec<PackageName>,
+    pub files: Vec<String>,
 }
 
 /// Everything required to build a Redox package
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct Recipe {
     /// Specifies how to download the source for this recipe
     pub source: Option<SourceRecipe>,
     /// Specifies how to build this recipe
-    #[serde(default)]
     pub build: BuildRecipe,
     /// Specifies how to package this recipe
-    #[serde(default)]
     pub package: PackageRecipe,
+    /// Specifies optional packages based from this recipe
+    #[serde(rename = "optional-packages")]
+    pub optional_packages: Vec<OptionalPackageRecipe>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Serialize)]
+pub enum BuildCompiler {
+    #[serde(rename = "gcc")]
+    Gcc,
+    #[serde(rename = "clang")]
+    Clang,
+    #[serde(rename = "gcc-no-lto")]
+    GccNoLTO,
+    #[serde(rename = "clang-no-lto")]
+    ClangNoLTO,
+    #[serde(rename = "no-lto")]
+    NoLTO,
+    #[serde(rename = "wasm")]
+    Wasm,
 }
 
 impl BuildRecipe {
@@ -173,6 +202,10 @@ impl BuildRecipe {
     }
 
     pub fn set_as_remote(&mut self) {
+        if self.kind == BuildKind::None {
+            // BuildKind::Remote won't handle remote meta-packages
+            return;
+        }
         self.kind = BuildKind::Remote;
         self.dev_dependencies = Vec::new();
     }
@@ -184,6 +217,56 @@ impl BuildRecipe {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RecipeRule {
+    Source,
+    Binary,
+    Local,
+    Ignore,
+}
+
+impl RecipeRule {
+    pub fn inverted_default(self) -> Self {
+        if self == RecipeRule::Binary {
+            RecipeRule::Source
+        } else {
+            RecipeRule::Binary
+        }
+    }
+    pub fn from_repo_binary(repo_binary: bool) -> Self {
+        if repo_binary {
+            RecipeRule::Binary
+        } else {
+            RecipeRule::Source
+        }
+    }
+}
+
+impl<'a> TryFrom<&'a str> for RecipeRule {
+    type Error = &'a str;
+
+    fn try_from(value: &'a str) -> Result<Self, Self::Error> {
+        Ok(match value {
+            "source" => Self::Source,
+            "binary" => Self::Binary,
+            "local" => Self::Local,
+            "ignore" => Self::Ignore,
+            v => return Err(v),
+        })
+    }
+}
+
+impl From<RecipeRule> for &'static str {
+    fn from(value: RecipeRule) -> Self {
+        match value {
+            RecipeRule::Source => "source",
+            RecipeRule::Binary => "binary",
+            RecipeRule::Local => "local",
+            RecipeRule::Ignore => "ignore",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CookRecipe {
     pub name: PackageName,
@@ -192,6 +275,10 @@ pub struct CookRecipe {
     pub target: &'static str,
     /// If false, it's listed on install config
     pub is_deps: bool,
+    // TODO: change to Option<RecipeRule>
+    pub rule: String,
+    /// whether if this recipe is pinned from cookbook.lock
+    pub pinned: bool,
 }
 
 impl Recipe {
@@ -199,24 +286,40 @@ impl Recipe {
         if !file.is_file() {
             return Err(PackageError::FileMissing(file.clone()));
         }
-        let toml = fs::read_to_string(&file)
-            .map_err(|err| PackageError::Parse(DeError::custom(err), Some(file.clone())))?;
-        let recipe: Recipe = toml::from_str(&toml)
-            .map_err(|err| PackageError::Parse(DeError::custom(err), Some(file.clone())))?;
+        let toml = fs::read_to_string(file)
+            .map_err(|err| PackageError::FileError(err.raw_os_error(), file.clone()))?;
+        let recipe: Recipe =
+            toml::from_str(&toml).map_err(|err| PackageError::Parse(err, Some(file.clone())))?;
         Ok(recipe)
+    }
+
+    pub fn get_packages_list(&self) -> Vec<Option<&OptionalPackageRecipe>> {
+        let mut packages: Vec<Option<&OptionalPackageRecipe>> =
+            self.optional_packages.iter().map(Some).collect();
+        // the mandatory package, put last because of cook_build
+        packages.push(None);
+        packages
     }
 }
 
 impl CookRecipe {
     pub fn new(name: PackageName, dir: PathBuf, mut recipe: Recipe) -> Result<Self, PackageError> {
-        let target = package_target(&name);
+        let target = cook_package::package_target(&name);
         if name.is_host() {
-            let thisname = name.name();
+            let thisname = name.without_host();
             let fn_map = |p: PackageName| {
-                if p.is_host() {
+                if crate::is_hosted() {
+                    if p.name() == thisname {
+                        None
+                    } else {
+                        Some(p.with_prefix(pkg::PackagePrefix::Any))
+                    }
+                } else if p.is_host() {
                     if p.name() == thisname { None } else { Some(p) }
+                } else if p.is_target() {
+                    None
                 } else {
-                    Some(PackageName::new(format!("host:{}", p.as_str())).unwrap())
+                    Some(p.with_host())
                 }
             };
             recipe.build.dependencies = recipe
@@ -231,6 +334,8 @@ impl CookRecipe {
                 .into_iter()
                 .filter_map(fn_map)
                 .collect();
+            // package deps is not applicable to host recipes
+            recipe.package.dependencies = Vec::new()
         }
         Ok(Self {
             name,
@@ -238,20 +343,45 @@ impl CookRecipe {
             recipe,
             target,
             is_deps: false,
+            rule: "".into(),
+            pinned: false,
         })
     }
 
+    pub fn dummy(name: &PackageName) -> Self {
+        Self {
+            dir: PathBuf::new(),
+            is_deps: false,
+            name: name.clone(),
+            recipe: Recipe::default(),
+            target: redoxer::target(),
+            pinned: false,
+            rule: "".into(),
+        }
+    }
+
     pub fn from_name(name: PackageName) -> Result<Self, PackageError> {
-        let dir = recipes::find(name.name())
+        let dir = staged_pkg::find(name.name())
             .ok_or_else(|| PackageError::PackageNotFound(name.clone()))?;
         let file = dir.join("recipe.toml");
         let recipe = Recipe::new(&file)?;
         Self::new(name, dir.to_path_buf(), recipe)
     }
 
-    pub fn from_path(dir: &Path, read_recipe: bool) -> Result<Self, PackageError> {
+    pub fn from_list(names: Vec<PackageName>) -> Result<Vec<Self>, PackageError> {
+        let mut packages = Vec::new();
+        for name in names {
+            packages.push(Self::from_name(name)?);
+        }
+        Ok(packages)
+    }
+
+    pub fn from_path(dir: &Path, read_recipe: bool, is_host: bool) -> Result<Self, PackageError> {
         let file = dir.join("recipe.toml");
-        let name: PackageName = dir.file_name().unwrap().try_into()?;
+        let mut name: PackageName = dir.file_name().unwrap().try_into()?;
+        if is_host {
+            name = name.with_host();
+        }
         let recipe = if read_recipe {
             Recipe::new(&file)?
         } else {
@@ -261,7 +391,7 @@ impl CookRecipe {
         Self::new(name, dir.to_path_buf(), recipe)
     }
 
-    pub fn new_recursive(
+    fn new_recursive(
         names: &[PackageName],
         recurse_build_deps: bool,
         recurse_dev_build_deps: bool,
@@ -276,6 +406,7 @@ impl CookRecipe {
         }
 
         let mut recipes = Vec::new();
+        let mut recipes_set = BTreeSet::new();
         for name in names {
             let recipe = Self::from_name(name.clone())?;
 
@@ -296,7 +427,8 @@ impl CookRecipe {
                 })?;
 
                 for dependency in dependencies {
-                    if !recipes.contains(&dependency) {
+                    if !recipes_set.contains(&dependency.name) {
+                        recipes_set.insert(dependency.name.clone());
                         recipes.push(dependency);
                     }
                 }
@@ -319,7 +451,8 @@ impl CookRecipe {
                 })?;
 
                 for dependency in dependencies {
-                    if !recipes.contains(&dependency) {
+                    if !recipes_set.contains(&dependency.name) {
+                        recipes_set.insert(dependency.name.clone());
                         recipes.push(dependency);
                     }
                 }
@@ -342,13 +475,15 @@ impl CookRecipe {
                 })?;
 
                 for dependency in dependencies {
-                    if !recipes.contains(&dependency) {
+                    if !recipes_set.contains(&dependency.name) {
+                        recipes_set.insert(dependency.name.clone());
                         recipes.push(dependency);
                     }
                 }
             }
 
-            if collect_self && !recipes.contains(&recipe) {
+            if collect_self && !recipes_set.contains(&recipe.name) {
+                recipes_set.insert(recipe.name.clone());
                 recipes.push(recipe);
             }
         }
@@ -359,9 +494,8 @@ impl CookRecipe {
     pub fn get_build_deps_recursive(
         names: &[PackageName],
         include_dev: bool,
-        mark_is_deps: bool,
     ) -> Result<Vec<Self>, PackageError> {
-        let mut packages = Self::new_recursive(
+        let packages = Self::new_recursive(
             names,
             true,
             include_dev,
@@ -371,12 +505,6 @@ impl CookRecipe {
             true,
             WALK_DEPTH,
         )?;
-
-        if mark_is_deps {
-            for package in packages.iter_mut() {
-                package.is_deps = !names.contains(&package.name);
-            }
-        }
 
         Ok(packages)
     }
@@ -399,11 +527,273 @@ impl CookRecipe {
 
         Ok(packages.into_iter().map(|p| p.name).collect())
     }
+
+    pub fn get_all_deps_names_recursive(
+        names: &[PackageName],
+        include_dev: bool,
+    ) -> Result<Vec<PackageName>, PackageError> {
+        let packages =
+            Self::new_recursive(names, true, include_dev, true, true, true, true, WALK_DEPTH)?;
+
+        Ok(packages.into_iter().map(|p| p.name).collect())
+    }
+
+    /// reload self back to the recipe.toml, with preserving effect from `self.rule`
+    pub fn reload_recipe(&mut self) -> Result<(), PackageError> {
+        if self.pinned {
+            // TODO: print?
+            return Ok(());
+        }
+        self.recipe = Self::from_path(&self.dir, true, self.name.is_host())?.recipe;
+        let _ = self.apply_filesystem_config(&self.rule.clone());
+        Ok(())
+    }
+
+    /// returns stage dir, pkgar file and toml file.
+    pub fn stage_paths(&self) -> (PathBuf, PathBuf, PathBuf) {
+        let r = self.name.suffix().map(|p| OptionalPackageRecipe {
+            name: p.to_string(),
+            ..Default::default()
+        });
+        cook_package::package_stage_paths(r.as_ref(), &self.target_dir())
+    }
+
+    /// returns target dir which is depending on the "host:" prefix
+    pub fn target_dir(&self) -> PathBuf {
+        self.dir.join("target").join(self.target)
+    }
+
+    pub fn apply_filesystem_config(&mut self, rule: &str) -> crate::Result<()> {
+        match rule {
+            // build from source as usual
+            "source" => {}
+            // keep local changes
+            "local" => self.recipe.source = None,
+            // download from remote build
+            "binary" => {
+                self.recipe.source = None;
+                self.recipe.build.set_as_remote();
+            }
+            // don't build this recipe (unlikely to go here unless some deps need it)
+            // TODO: Note that we're assuming this being ignored from e.g. metapackages
+            // TODO: Will totally broke build if this recipe needed as some other build dependencies
+            "ignore" => {
+                self.recipe.source = None;
+                self.recipe.build.set_as_none();
+            }
+            rule => {
+                bail_other_err!(
+                    "Invalid pkg config {} = {:?}\nExpecting either 'source', 'local', 'binary' or 'ignore'",
+                    self.name.as_str(),
+                    rule
+                );
+            }
+        }
+        self.rule = rule.to_string();
+
+        Ok(())
+    }
+
+    pub fn guess_version(&self) -> Option<String> {
+        let recipe = &self.recipe;
+        if recipe.build.kind == BuildKind::None {
+            return Some("".into()); // signifies a meta package
+        } else if let Some(v) = &recipe.package.version {
+            return Some(v.to_string());
+        }
+
+        let re = VersionExtractor::new();
+        let mut dir = self.dir.to_path_buf();
+        if let Some(r) = &recipe.source {
+            match r {
+                SourceRecipe::Tar {
+                    tar,
+                    blake3: _,
+                    patches: _,
+                    script: _,
+                } => {
+                    if let Some(ver) = re.extract_ver(tar) {
+                        return Some(ver);
+                    }
+                }
+                SourceRecipe::Git {
+                    git: _,
+                    upstream: _,
+                    branch,
+                    rev,
+                    shallow_clone: _,
+                    patches: _,
+                    script: _,
+                } => {
+                    if let Some(rev) = rev
+                        && let Some(ver) = re.extract_ver(rev)
+                    {
+                        return Some(ver);
+                    }
+                    if let Some(branch) = branch
+                        && let Some(ver) = re.extract_ver(branch)
+                    {
+                        return Some(ver);
+                    }
+                }
+                SourceRecipe::SameAs { same_as } => {
+                    dir = self.dir.join(same_as);
+                }
+                _ => {}
+            }
+        };
+
+        let cargo_path = dir.join("source/Cargo.toml");
+        if let Some(ver) = VersionExtractor::extract_cargo_ver(&cargo_path) {
+            return Some(ver);
+        }
+        None
+    }
+
+    /// Get the name for recipe that is used as the build source
+    pub fn canon_recipe_name(&self) -> PackageName {
+        // TODO: I hope nobody is nesting same_as...
+        if let Some(SourceRecipe::SameAs { same_as }) = &self.recipe.source {
+            if let Some(name) = Path::new(&same_as)
+                .file_name()
+                .and_then(|p| p.to_str())
+                .and_then(|p| PackageName::new(p).ok())
+            {
+                return name;
+            } else {
+                eprintln!(
+                    "canon_recipe_name(): the same_as path for recipe {} is not valid",
+                    self.name.as_str()
+                )
+            }
+        }
+
+        self.name.clone()
+    }
+}
+
+// TODO: Wrap these vectors in a struct
+
+pub fn recipes_mark_as_deps(names: &[PackageName], packages: &mut Vec<CookRecipe>) {
+    for package in packages.iter_mut() {
+        package.is_deps = !names.contains(&package.name);
+    }
+}
+
+pub fn recipes_flatten_package_names(packages: Vec<CookRecipe>) -> Vec<CookRecipe> {
+    let mut new_packages = Vec::new();
+    let mut packages_set = BTreeSet::new();
+    for mut package in packages {
+        let is_host = package.name.is_host();
+        let mut name = package.name.with_suffix(None);
+        if is_host {
+            name = name.with_host();
+        }
+        if !packages_set.contains(name.as_str()) {
+            packages_set.insert(name.to_string());
+            package.name = name;
+            new_packages.push(package);
+        }
+    }
+    new_packages
+}
+/// Fail early if a recipe configured as `ignore` is still required as a
+/// build dependency of another recipe that will be built.
+pub fn validate_filesystem_rules(recipes: &[CookRecipe]) -> crate::Result<()> {
+    let ignored: BTreeSet<String> = recipes
+        .iter()
+        .filter(|r| r.rule == "ignore")
+        .map(|r| r.name.without_prefix().to_string())
+        .collect();
+    if ignored.is_empty() {
+        return Ok(());
+    }
+    for recipe in recipes {
+        if recipe.rule == "ignore" {
+            continue;
+        }
+        if matches!(
+            recipe.recipe.build.kind,
+            BuildKind::None | BuildKind::Remote
+        ) {
+            // Not built from source, so build dependencies are irrelevant.
+            continue;
+        }
+        let mut ignored_dependencies: Vec<&str> = Vec::new();
+        for dep in recipe
+            .recipe
+            .build
+            .dependencies
+            .iter()
+            .chain(recipe.recipe.build.dev_dependencies.iter())
+        {
+            let dep = dep.without_prefix();
+
+            if ignored.contains(dep) {
+                ignored_dependencies.push(dep);
+            }
+        }
+        if !ignored_dependencies.is_empty() {
+            bail_other_err!(
+                "Invalid filesystem config: the following packages are configured as \"ignore\" but are required as build dependencies by {:?}: {:?}",
+                ignored_dependencies,
+                recipe.name.as_str(),
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct AutoDeps {
     pub packages: BTreeSet<PackageName>,
+}
+
+pub struct VersionExtractor {
+    regex: Regex,
+}
+
+impl Default for VersionExtractor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VersionExtractor {
+    pub fn new() -> Self {
+        Self {
+            regex: Regex::new(r"\d+(\.\d+){1,2}").unwrap(),
+        }
+    }
+    pub fn extract_ver(&self, text: &str) -> Option<String> {
+        if let Some(arm) = self.regex.captures(text) {
+            return Some(arm.get(0)?.as_str().to_string());
+        }
+        None
+    }
+    fn extract_cargo_ver(path: &Path) -> Option<String> {
+        let content = std::fs::read_to_string(path).ok()?;
+        let manifest = content.parse::<toml::Table>().ok()?;
+
+        if let Some(version) = manifest
+            .get("package")
+            .and_then(|pkg| pkg.get("version"))
+            .and_then(|v| v.as_str())
+        {
+            return Some(version.to_string());
+        }
+
+        if let Some(version) = manifest
+            .get("workspace")
+            .and_then(|ws| ws.get("package"))
+            .and_then(|pkg| pkg.get("version"))
+            .and_then(|v| v.as_str())
+        {
+            return Some(version.to_string());
+        }
+
+        None
+    }
 }
 
 #[cfg(test)]
@@ -412,7 +802,7 @@ mod tests {
 
     #[test]
     fn git_cargo_recipe() {
-        use crate::recipe::{BuildKind, BuildRecipe, PackageRecipe, Recipe, SourceRecipe};
+        use crate::recipe::{BuildKind, BuildRecipe, Recipe, SourceRecipe};
 
         let recipe: Recipe = toml::from_str(
             r#"
@@ -440,17 +830,21 @@ mod tests {
                     shallow_clone: None,
                 }),
                 build: BuildRecipe::new(BuildKind::Cargo {
-                    package_path: None,
-                    cargoflags: String::new(),
+                    cargopath: None,
+                    cargoflags: Vec::new(),
+                    cargopackages: Vec::new(),
+                    cargoexamples: Vec::new(),
+                    clearlocked: false,
+                    cargopackagesprefixed: false,
                 }),
-                package: PackageRecipe::default(),
+                ..Default::default()
             }
         );
     }
 
     #[test]
     fn tar_custom_recipe() {
-        use crate::recipe::{BuildKind, BuildRecipe, PackageRecipe, Recipe, SourceRecipe};
+        use crate::recipe::{BuildKind, BuildRecipe, Recipe, SourceRecipe};
 
         let recipe: Recipe = toml::from_str(
             r#"
@@ -480,12 +874,9 @@ mod tests {
                 build: BuildRecipe::new(BuildKind::Custom {
                     script: "make".to_string()
                 }),
-                package: PackageRecipe::default(),
+                ..Default::default()
             }
         );
-
-        let source = recipe.source.unwrap();
-        assert_eq!(source.guess_version(), Some("1.3.3".to_string()));
     }
 
     #[test]
@@ -509,9 +900,92 @@ mod tests {
                 build: BuildRecipe::new(BuildKind::None),
                 package: PackageRecipe {
                     dependencies: vec![PackageName::new("gcc13").unwrap()],
-                    version: None,
+                    ..Default::default()
                 },
+                ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn ignore_required_by_build_dep_is_rejected() {
+        use crate::recipe::{BuildKind, BuildRecipe, CookRecipe, validate_filesystem_rules};
+
+        let mut ignored = CookRecipe::dummy(&PackageName::new("libogg").unwrap());
+        ignored.rule = "ignore".into();
+
+        let mut dependent = CookRecipe::dummy(&PackageName::new("libvorbis").unwrap());
+        dependent.recipe.build = BuildRecipe::new(BuildKind::Custom {
+            script: "make".to_string(),
+        });
+        dependent.recipe.build.dependencies = vec![PackageName::new("libogg").unwrap()];
+
+        let err = validate_filesystem_rules(&[ignored, dependent]).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(
+            msg.contains("libogg") && msg.contains("libvorbis"),
+            "unexpected error: {msg}"
+        );
+    }
+    #[test]
+    fn ignore_multiple_required_by_build_dep_are_rejected() {
+        use crate::recipe::{BuildKind, BuildRecipe, CookRecipe, validate_filesystem_rules};
+
+        let mut ignored_ogg = CookRecipe::dummy(&PackageName::new("libogg").unwrap());
+        ignored_ogg.rule = "ignore".into();
+
+        let mut ignored_foo = CookRecipe::dummy(&PackageName::new("libfoo").unwrap());
+        ignored_foo.rule = "ignore".into();
+
+        let mut dependent = CookRecipe::dummy(&PackageName::new("libvorbis").unwrap());
+
+        dependent.recipe.build = BuildRecipe::new(BuildKind::Custom {
+            script: "make".to_string(),
+        });
+
+        dependent.recipe.build.dependencies = vec![
+            PackageName::new("libogg").unwrap(),
+            PackageName::new("libfoo").unwrap(),
+        ];
+
+        let err = validate_filesystem_rules(&[ignored_ogg, ignored_foo, dependent]).unwrap_err();
+
+        let msg = format!("{err}");
+
+        assert!(msg.contains("libogg"), "unexpected error: {msg}");
+        assert!(msg.contains("libfoo"), "unexpected error: {msg}");
+        assert!(msg.contains("libvorbis"), "unexpected error: {msg}");
+    }
+    #[test]
+    fn ignore_required_by_dev_dep_is_rejected() {
+        use crate::recipe::{BuildKind, BuildRecipe, CookRecipe, validate_filesystem_rules};
+
+        let mut ignored = CookRecipe::dummy(&PackageName::new("libogg").unwrap());
+        ignored.rule = "ignore".into();
+
+        let mut dependent = CookRecipe::dummy(&PackageName::new("libvorbis").unwrap());
+        dependent.recipe.build = BuildRecipe::new(BuildKind::Custom {
+            script: "make".to_string(),
+        });
+        dependent.recipe.build.dev_dependencies = vec![PackageName::new("libogg").unwrap()];
+
+        let err = validate_filesystem_rules(&[ignored, dependent]).unwrap_err();
+        assert!(format!("{}", err).contains("libogg"));
+    }
+
+    #[test]
+    fn ignore_leaf_is_allowed() {
+        use crate::recipe::{BuildKind, BuildRecipe, CookRecipe, validate_filesystem_rules};
+
+        // e.g. pruning `orbterm` from a metapackage: nothing references it.
+        let mut ignored = CookRecipe::dummy(&PackageName::new("orbterm").unwrap());
+        ignored.rule = "ignore".into();
+
+        let mut meta = CookRecipe::dummy(&PackageName::new("desktop-minimal").unwrap());
+        meta.recipe.build = BuildRecipe::new(BuildKind::None);
+        meta.recipe.package.dependencies = vec![PackageName::new("orbital").unwrap()];
+
+        assert!(validate_filesystem_rules(&[ignored, meta]).is_ok());
+        assert!(validate_filesystem_rules(&[]).is_ok());
     }
 }

@@ -1,21 +1,13 @@
-use anyhow::{Error, bail};
-use filedescriptor::FileDescriptor;
 use libc::{self, winsize};
-use std::io::{Read, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::FromRawFd;
-use std::os::unix::io::AsRawFd;
-use std::os::unix::process::CommandExt;
-use std::process::Child;
-use std::time::Duration;
-use std::{io, mem, ptr};
-use std::{
-    io::{PipeReader, PipeWriter},
-    process::Command,
-};
+use std::os::unix::{io::AsRawFd, io::RawFd, process::CommandExt};
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::{fs::File, mem, ptr, time::Duration};
 
-pub use std::os::unix::io::RawFd;
+use crate::{Error, Result, wrap_io_err};
 
-#[macro_export]
 macro_rules! log_to_pty {
     ($logger:expr, $($arg:tt)+) => {
         if $logger.is_some() {
@@ -29,8 +21,12 @@ macro_rules! log_to_pty {
     };
 }
 
+pub(crate) use log_to_pty;
+
 pub type PtyOut<'a> = Option<(&'a mut UnixSlavePty, &'a mut PipeWriter)>;
 
+/// Setup pty without stdin.
+/// Returns (pty stdout, log out, pty+log writer)
 pub fn setup_pty() -> (
     Box<dyn Read + Send>,
     PipeReader,
@@ -45,7 +41,6 @@ pub fn setup_pty() -> (
         })
         .expect("Unable to open pty");
 
-    // TODO: There's no way to handle stdin
     let pty_reader = pair
         .master
         .try_clone_reader()
@@ -56,22 +51,73 @@ pub fn setup_pty() -> (
     (pty_reader, log_reader, pipes)
 }
 
+/// Setup pty with stdin.
+/// Returns (pty stdout, log out, pty stdin, pty+log writer)
+pub fn setup_pty_with_stdin() -> (
+    Box<dyn Read + Send>,
+    PipeReader,
+    Box<dyn Write + Send>,
+    (UnixSlavePty, PipeWriter),
+) {
+    let pty_system = UnixPtySystem::default();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("Unable to open pty");
+
+    let pty_reader = pair
+        .master
+        .try_clone_reader()
+        .expect("Unable to clone pty reader");
+
+    let pty_writer = pair
+        .master
+        .try_clone_writer()
+        .expect("Unable to clone pty writer");
+
+    let (log_reader, log_writer) = std::io::pipe().expect("Failed to create log pipe");
+
+    let pipes = (pair.slave, log_writer);
+
+    (pty_reader, log_reader, pty_writer, pipes)
+}
+
 pub fn flush_pty(logger: &mut PtyOut) {
     let Some((pty, file)) = logger else {
         return;
     };
     // Not sure if flush actually working
     let _ = pty.flush();
-    std::thread::sleep(Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(10));
     let _ = file.flush();
-    std::thread::sleep(Duration::from_millis(100));
 }
 
-pub fn spawn_to_pipe(command: &mut Command, stdout_pipe: &PtyOut) -> Result<Child, Error> {
+pub fn spawn_to_pipe(command: &mut Command, stdout_pipe: &PtyOut) -> Result<Child> {
     match stdout_pipe {
-        Some(stdout) => stdout.0.spawn_command(command.into()),
-        None => Ok(command.spawn()?),
+        Some(stdout) => stdout.0.spawn_command(command),
+        None => command.spawn().map_err(wrap_io_err!(
+            PathBuf::from(command.get_program()),
+            "Spawning"
+        )),
     }
+}
+
+pub fn spawn_to_pipe_with_stdin(command: &mut Command, stdout_pipe: &PtyOut) -> Result<Child> {
+    match stdout_pipe {
+        Some(stdout) => stdout.0.spawn_command_stdin(command),
+        None => command.spawn().map_err(wrap_io_err!(
+            PathBuf::from(command.get_program()),
+            "Spawning"
+        )),
+    }
+}
+
+pub fn write_to_pty(pty: &PtyOut, text: &str) {
+    log_to_pty!(pty, "{}", text);
 }
 
 //
@@ -108,7 +154,7 @@ impl Default for PtySize {
     }
 }
 
-fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
+fn openpty(size: PtySize) -> Result<(UnixMasterPty, UnixSlavePty)> {
     let mut master: RawFd = -1;
     let mut slave: RawFd = -1;
 
@@ -132,14 +178,14 @@ fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
     };
 
     if result != 0 {
-        bail!("failed to openpty: {:?}", io::Error::last_os_error());
+        return Err(Error::from_last_io_error("Opening openpty"));
     }
 
     let master = UnixMasterPty {
-        fd: PtyFd(unsafe { FileDescriptor::from_raw_fd(master) }),
+        fd: PtyFd(unsafe { File::from_raw_fd(master) }),
     };
     let slave = UnixSlavePty {
-        fd: PtyFd(unsafe { FileDescriptor::from_raw_fd(slave) }),
+        fd: PtyFd(unsafe { File::from_raw_fd(slave) }),
     };
 
     // Ensure that these descriptors will get closed when we execute
@@ -160,30 +206,22 @@ pub struct PtyPair {
 }
 
 impl UnixPtySystem {
-    fn openpty(&self, size: PtySize) -> anyhow::Result<PtyPair> {
+    fn openpty(&self, size: PtySize) -> Result<PtyPair> {
         let (master, slave) = openpty(size)?;
-        Ok(PtyPair {
-            master: master,
-            slave: slave,
-        })
+        Ok(PtyPair { master, slave })
     }
 }
 
-struct PtyFd(pub FileDescriptor);
+struct PtyFd(pub File);
 impl std::ops::Deref for PtyFd {
-    type Target = FileDescriptor;
-    fn deref(&self) -> &FileDescriptor {
+    type Target = File;
+    fn deref(&self) -> &File {
         &self.0
-    }
-}
-impl std::ops::DerefMut for PtyFd {
-    fn deref_mut(&mut self) -> &mut FileDescriptor {
-        &mut self.0
     }
 }
 
 impl Read for PtyFd {
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize, io::Error> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self.0.read(buf) {
             Err(ref e) if e.raw_os_error() == Some(libc::EIO) => {
                 // EIO indicates that the slave pty has been closed.
@@ -197,8 +235,18 @@ impl Read for PtyFd {
     }
 }
 
+impl Write for PtyFd {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 impl PtyFd {
-    fn resize(&self, size: PtySize) -> Result<(), Error> {
+    fn resize(&self, size: PtySize) -> Result<()> {
         let ws_size = winsize {
             ws_row: size.rows,
             ws_col: size.cols,
@@ -214,16 +262,13 @@ impl PtyFd {
             )
         } != 0
         {
-            bail!(
-                "failed to ioctl(TIOCSWINSZ): {:?}",
-                io::Error::last_os_error()
-            );
+            return Err(Error::from_last_io_error("ioctl resize (TIOCSWINSZ)"));
         }
 
         Ok(())
     }
 
-    fn get_size(&self) -> Result<PtySize, Error> {
+    fn get_size(&self) -> Result<PtySize> {
         let mut size: winsize = unsafe { mem::zeroed() };
         if unsafe {
             libc::ioctl(
@@ -233,10 +278,7 @@ impl PtyFd {
             )
         } != 0
         {
-            bail!(
-                "failed to ioctl(TIOCGWINSZ): {:?}",
-                io::Error::last_os_error()
-            );
+            return Err(Error::from_last_io_error("ioctl get size (TIOCGWINSZ)"));
         }
         Ok(PtySize {
             rows: size.ws_row,
@@ -246,55 +288,60 @@ impl PtyFd {
         })
     }
 
-    fn spawn_command(&self, cmd: &mut Command) -> anyhow::Result<std::process::Child> {
+    fn spawn_command(&self, cmd: &mut Command, stdin: bool) -> Result<std::process::Child> {
+        cmd.stdout(self.try_clone().map_err(wrap_io_err!("Cloning pty"))?)
+            .stderr(self.try_clone().map_err(wrap_io_err!("Cloning pty"))?);
+
+        if stdin {
+            cmd.stdin(self.try_clone().map_err(wrap_io_err!("Cloning pty"))?);
+        }
+
         unsafe {
-            cmd
-                // .stdin(self.as_stdio()?)
-                .stdout(self.as_stdio()?)
-                .stderr(self.as_stdio()?)
-                .pre_exec(move || {
-                    // Clean up a few things before we exec the program
-                    // Clear out any potentially problematic signal
-                    // dispositions that we might have inherited
-                    for signo in &[
-                        libc::SIGCHLD,
-                        libc::SIGHUP,
-                        libc::SIGINT,
-                        libc::SIGQUIT,
-                        libc::SIGTERM,
-                        libc::SIGALRM,
-                    ] {
-                        libc::signal(*signo, libc::SIG_DFL);
-                    }
+            cmd.pre_exec(move || {
+                // Clean up a few things before we exec the program
+                // Clear out any potentially problematic signal
+                // dispositions that we might have inherited
+                for signo in &[
+                    libc::SIGCHLD,
+                    libc::SIGHUP,
+                    libc::SIGINT,
+                    libc::SIGQUIT,
+                    libc::SIGTERM,
+                    libc::SIGALRM,
+                ] {
+                    libc::signal(*signo, libc::SIG_DFL);
+                }
 
-                    let empty_set: libc::sigset_t = std::mem::zeroed();
-                    libc::sigprocmask(libc::SIG_SETMASK, &empty_set, std::ptr::null_mut());
+                let empty_set: libc::sigset_t = std::mem::zeroed();
+                libc::sigprocmask(libc::SIG_SETMASK, &empty_set, std::ptr::null_mut());
 
-                    // Establish ourselves as a session leader.
-                    if libc::setsid() == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
+                // Establish ourselves as a session leader.
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
 
-                    Ok(())
-                })
+                Ok(())
+            })
         };
 
-        let mut child = cmd.spawn()?;
+        let mut child = cmd.spawn().map_err(wrap_io_err!("Spawning cmd"))?;
 
         // Ensure that we close out the slave fds that Child retains;
         // they are not what we need (we need the master side to reference
         // them) and won't work in the usual way anyway.
         // In practice these are None, but it seems best to be move them
         // out in case the behavior of Command changes in the future.
-        // child.stdin.take();
+        if stdin {
+            child.stdin.take();
+        }
         child.stdout.take();
         child.stderr.take();
 
         Ok(child)
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+    fn flush(&mut self) -> Result<()> {
+        self.0.flush().map_err(wrap_io_err!("Flushing pty"))
     }
 }
 
@@ -311,46 +358,56 @@ pub struct UnixSlavePty {
 }
 
 /// Helper function to set the close-on-exec flag for a raw descriptor
-fn cloexec(fd: RawFd) -> Result<(), Error> {
+fn cloexec(fd: RawFd) -> Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags == -1 {
-        bail!(
-            "fcntl to read flags failed: {:?}",
-            io::Error::last_os_error()
-        );
+        return Err(Error::from_last_io_error("fcntl to read flags"));
     }
     let result = unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
     if result == -1 {
-        bail!(
-            "fcntl to set CLOEXEC failed: {:?}",
-            io::Error::last_os_error()
-        );
+        return Err(Error::from_last_io_error("fcntl to set CLOEXEC"));
     }
     Ok(())
 }
 
 impl UnixSlavePty {
-    fn spawn_command(&self, builder: &mut Command) -> Result<std::process::Child, Error> {
-        Ok(self.fd.spawn_command(builder)?)
+    fn spawn_command(&self, builder: &mut Command) -> Result<std::process::Child> {
+        self.fd.spawn_command(builder, false)
     }
-    fn flush(&mut self) -> Result<(), anyhow::Error> {
-        Ok(self.fd.flush()?)
+    fn spawn_command_stdin(&self, builder: &mut Command) -> Result<std::process::Child> {
+        self.fd.spawn_command(builder, true)
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.fd.flush()
     }
 }
 
 impl UnixMasterPty {
     #[allow(unused)]
-    fn resize(&self, size: PtySize) -> Result<(), Error> {
+    fn resize(&self, size: PtySize) -> Result<()> {
         self.fd.resize(size)
     }
 
     #[allow(unused)]
-    fn get_size(&self) -> Result<PtySize, Error> {
+    fn get_size(&self) -> Result<PtySize> {
         self.fd.get_size()
     }
 
-    fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>, Error> {
-        let fd = PtyFd(self.fd.try_clone()?);
+    fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>> {
+        let fd = PtyFd(
+            self.fd
+                .try_clone()
+                .map_err(wrap_io_err!("Cloning pty fd"))?,
+        );
+        Ok(Box::new(fd))
+    }
+
+    pub fn try_clone_writer(&self) -> Result<Box<dyn Write + Send>> {
+        let fd = PtyFd(
+            self.fd
+                .try_clone()
+                .map_err(wrap_io_err!("Cloning pty fd"))?,
+        );
         Ok(Box::new(fd))
     }
 }

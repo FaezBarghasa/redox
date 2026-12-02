@@ -11,13 +11,10 @@ prompt = false
 
 # Package settings
 [packages]
-acid = {}
-resist = {}
-relibc-tests = {}
-os-test = {}
-openposixtestsuite = {}
-redox-posix-tests = {}
-vttest = {}
+redox-tests = {}
 benchmarks = {}
+<<<<<<< HEAD
 hello-redox = {}
 redox-ci-tests = {}
+=======
+>>>>>>> upstream/master

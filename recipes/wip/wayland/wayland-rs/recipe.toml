@@ -1,0 +1,16 @@
+#TODO promote
+[source]
+git = "https://github.com/jackpot51/wayland-rs"
+branch = "redox"
+shallow_clone = true
+[build]
+template = "cargo"
+dependencies = [
+    "libffi",
+    "libwayland",
+]
+cargoexamples = [
+    "list_globals_no_dispatch",
+    "list_globals",
+    "simple_window",
+]

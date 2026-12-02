@@ -10,37 +10,87 @@ prompt = false
 
 [packages]
 base = {}
-base-initfs = {}
 bootloader = {}
 kernel = {}
 libgcc = {}
 libstdcxx = {}
+netdb = {}
+netutils = {}
 relibc = {}
 userutils = {}
 uutils = {}
 
 ## Configuration files
 [[files]]
-path = "/usr/lib/init.d/00_base"
+path = "/etc/login_schemes.toml"
 data = """
-# clear and recreate tmpdir with 0o1777 permission
-rm -rf /tmp
-mkdir -m a=rwxt /tmp
-
-ipcd
-ptyd
-nowait sudo --daemon
-"""
-
-[[files]]
-path = "/usr/lib/init.d/00_drivers"
-data = """
-pcid-spawner /etc/pcid.d/
+[user_schemes.root]
+schemes = ["*"]
+[user_schemes.user]
+schemes = [
+  # Kernel schemes
+  "debug",
+  "event",
+  "memory",
+  "pipe",
+  "time",
+  "sys",
+  # Base schemes
+  "rand",
+  "null",
+  "zero",
+  "log",
+  # Network schemes
+  "ip",
+  "icmp",
+  "tcp",
+  "udp",
+  # IPC schemes
+  "shm",
+  "chan",
+  "uds_stream",
+  "uds_dgram",
+  # File schemes
+  "file",
+  # Display schemes
+  "display*",
+  # Other schemes
+  "proc",
+  "pty",
+  "sudo",
+  "audio",
+  "orbital",
+]
 """
 
 [[files]]
 path = "/etc/hostname"
 data = "redox"
+
+## Default net configuration (optimized for QEMU)
+[[files]]
+path = "/etc/net/dns"
+data = """
+9.9.9.9
+"""
+
+[[files]]
+path = "/etc/net/ip"
+data = """
+10.0.2.15
+"""
+
+[[files]]
+path = "/etc/net/ip_router"
+data = """
+10.0.2.2
+"""
+
+[[files]]
+path = "/etc/net/ip_subnet"
+data = """
+255.255.255.0
+"""
 
 # https://www.freedesktop.org/software/systemd/man/latest/os-release.html
 [[files]]
@@ -56,7 +106,7 @@ HOME_URL="https://redox-os.org/"
 DOCUMENTATION_URL="https://redox-os.org/docs/"
 SUPPORT_URL="https://redox-os.org/community/"
 """
-# FIXME maybe add VARIANT= and VARIANT_ID= keys depending on the chosen configuration?
+# VARIANT and BUILD_ID are appended by redox_installer when creating images.
 
 [[files]]
 path = "/etc/os-release"
@@ -124,12 +174,6 @@ path = "/share"
 data = "usr/share"
 symlink = true
 
-## legacy orbital font directory
-[[files]]
-path = "/usr/share/fonts"
-data = "../../ui/fonts"
-symlink = true
-
 ## /var
 [[files]]
 path = "/var"
@@ -173,54 +217,11 @@ data = ""
 directory = true
 mode = 0o1777
 
-## Device file symlinks
-[[files]]
-path = "/dev/null"
-data = "/scheme/null"
-symlink = true
-
-[[files]]
-path = "/dev/random"
-data = "/scheme/rand"
-symlink = true
-
-[[files]]
-path = "/dev/urandom"
-data = "/scheme/rand"
-symlink = true
-
-[[files]]
-path = "/dev/zero"
-data = "/scheme/zero"
-symlink = true
-
-[[files]]
-path = "/dev/tty"
-data = "libc:tty"
-symlink = true
-
-[[files]]
-path = "/dev/stdin"
-data = "libc:stdin"
-symlink = true
-
-[[files]]
-path = "/dev/stdout"
-data = "libc:stdout"
-symlink = true
-
-[[files]]
-path = "/dev/stderr"
-data = "libc:stderr"
-symlink = true
-
 # User settings
 [users.root]
 password = "password"
 uid = 0
 gid = 0
-name = "root"
-home = "/root"
 shell = "/usr/bin/ion"
 
 [users.user]

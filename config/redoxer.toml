@@ -1,6 +1,6 @@
 # Configuration for the Redoxer image
 
-include = ["net.toml"]
+include = ["base.toml"]
 
 # Package settings
 [packages]
@@ -9,41 +9,49 @@ ca-certificates = {}
 coreutils = {}
 extrautils = {}
 findutils = {}
-gcc13 = {}
-gnu-binutils = {}
+gnu-make = {}
 ion = {}
-netdb = {}
 pkgutils = {}
-redoxerd = {}
 relibc = {}
+sed = {}
 
 # Override to not background dhcpd
 [[files]]
-path = "/usr/lib/init.d/10_net"
+path = "/usr/lib/init.d/10_dhcpd.service"
 data = """
-smolnetd
-dhcpd
-"""
+[unit]
+description = "Network configuration using DHCP"
+requires_weak = [
+    "10_smolnetd.service",
+]
 
-[[files]]
-path = "/usr/lib/init.d/20_env"
-data = """
-echo
-echo ## preparing environment ##
-export GROUPS 0
-export HOME /root
-export HOST redox
-export SHELL /bin/sh
-export UID 0
-export USER root
-cd /root
-env
+[service]
+cmd = "dhcpd"
+type = "oneshot"
 """
 
 [[files]]
 path = "/usr/lib/init.d/30_redoxer"
 data = """
+requires_weak 10_net.target
+ion /usr/lib/run_redoxer.ion
+"""
+
+[[files]]
+path = "/usr/lib/run_redoxer.ion"
+data = """
+#!/usr/bin/env ion
 echo
-echo ## running redoxer ##
+echo "## preparing environment ##"
+export GROUPS=0
+export HOME=/root
+export HOST=redox
+export SHELL=/bin/sh
+export UID=0
+export USER=root
+cd /root
+env
+echo
+echo "## running redoxer ##"
 redoxerd
 """

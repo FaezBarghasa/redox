@@ -1,12 +1,17 @@
 # Configuration file for QEMU
 
-QEMU=SDL_VIDEO_X11_DGAMOUSE=0 qemu-system-$(QEMU_ARCH)
-QEMUFLAGS=-d guest_errors -name "Redox OS $(ARCH)"
+QEMU?=qemu-system-$(QEMU_ARCH)
+QEMUFLAGS?=-d guest_errors -name "Redox OS $(ARCH)"
 netboot?=no
+redoxer?=no
 VGA_SUPPORTED=no
+# for qemu-relative firmware search
+QEMU_PATH?=$(shell command -v $(QEMU))
+QEMU_BASE_DIR?=$(shell if [ $(QEMU_PATH) ]; then realpath $$(dirname $(QEMU_PATH))/..; fi)
 
 ifeq ($(ARCH),i586)
 	audio?=ac97
+	disk?=ata
 	gpu?=vga
 	uefi=no
 	VGA_SUPPORTED=yes
@@ -37,12 +42,12 @@ else ifeq ($(ARCH),x86_64)
 		ifeq ($(FIRMWARE),)
 			PFLASH0=$(firstword \
 				$(wildcard /usr/share/qemu/edk2-x86_64-code.fd) \
-				$(wildcard /opt/homebrew/opt/qemu/share/qemu/edk2s-x86_64-code.fd) \
+				$(wildcard $(QEMU_BASE_DIR)/share/qemu/edk2-x86_64-code.fd) \
 			)
 		endif
 	endif
 	ifneq ($(usb),no)
-		QEMUFLAGS+=-device nec-usb-xhci,id=xhci
+		QEMUFLAGS+=-device qemu-xhci
 	endif
 else ifeq ($(ARCH),aarch64)
 	# Default to UEFI as U-Boot doesn't set up a framebuffer for us and we don't yet support
@@ -58,6 +63,7 @@ else ifeq ($(ARCH),aarch64)
 	ifeq ($(BOARD),raspi3bp)
 		QEMU_KERNEL=$(BUILD)/raspi3bp_uboot.rom
 		disk?=sdcard
+		gpu=none
 		QEMU_MACHINE:=raspi3b
 		QEMU_SMP:=4
 		QEMU_MEM:=1024
@@ -74,8 +80,9 @@ else ifeq ($(ARCH),aarch64)
 			ifeq ($(FIRMWARE),)
 				PFLASH0=$(firstword \
 					$(wildcard /usr/share/qemu/edk2-aarch64-code.fd) \
-					$(wildcard /opt/homebrew/opt/qemu/share/qemu/edk2-aarch64-code.fd) \
+					$(wildcard $(QEMU_BASE_DIR)/share/qemu/edk2-aarch64-code.fd) \
 				)
+				PFLASH0_NEEDED=yes
 			endif
 		else
 			FIRMWARE=$(BUILD)/qemu_uboot.rom
@@ -103,17 +110,20 @@ else ifeq ($(ARCH),riscv64gc)
 	QEMU_SMP?=4
 	QEMU_MEM?=2048
 	QEMU_CPU=max
-	disk?=nvme
 	PFLASH0=$(firstword \
 		$(wildcard /usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd) \
+		$(wildcard /usr/share/edk2/riscv/RISCV_VIRT_CODE.fd) \
 		$(wildcard /usr/share/qemu/edk2-riscv-code.fd) \
-		$(wildcard /opt/homebrew/opt/qemu/share/qemu/edk2-riscv-code.fd) \
+		$(wildcard $(QEMU_BASE_DIR)/share/qemu/edk2-riscv-code.fd) \
 	)
+	PFLASH0_NEEDED=yes
 	PFLASH1=$(firstword \
 		$(wildcard /usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd) \
+		$(wildcard /usr/share/edk2/riscv/RISCV_VIRT_VARS.fd) \
 		$(wildcard /usr/share/qemu/edk2-riscv-vars.fd) \
-		$(wildcard /opt/homebrew/opt/qemu/share/qemu/edk2-riscv-vars.fd) \
+		$(wildcard $(QEMU_BASE_DIR)/share/qemu/edk2-riscv-vars.fd) \
 	)
+	PFLASH1_NEEDED=yes
 	ifneq ($(usb),no)
 		QEMUFLAGS+=-device qemu-xhci -device usb-kbd -device usb-tablet
 	endif
@@ -162,10 +172,35 @@ else
 	QEMUFLAGS+=-serial chardev:debug -mon chardev=debug
 endif
 
+# redoxer exit code: 51 => success, 53 => failure
+ifeq ($(redoxer),yes)
+ifeq ($(ARCH),x86_64)
+	QEMUFLAGS+=-device isa-debug-exit
+else ifeq ($(ARCH),i586)
+	QEMUFLAGS+=-device isa-debug-exit
+else ifeq ($(ARCH),aarch64)
+	QEMUFLAGS+=-semihosting-config enable=on,target=native,userspace=on
+endif
+endif
+
 ifeq ($(iommu),yes)
 	QEMUFLAGS+=-machine $(QEMU_MACHINE),iommu=on
 else
 	QEMUFLAGS+=-machine $(QEMU_MACHINE)
+endif
+
+# virtio-fs shares (share=...): the list is parsed in mk/virtiofs.mk.
+ifneq ($(strip $(share)),)
+	# vhost-user needs guest RAM to be shared with the virtiofsd processes, and
+	# the NUMA memdev must be exactly as large as -m. One backend serves all
+	# shares.
+	ifeq ($(UNAME),Linux)
+		QEMUFLAGS+=-object memory-backend-memfd,id=mem,size=$(QEMU_MEM)M,share=on
+	else
+		QEMUFLAGS+=-object memory-backend-file,id=mem,size=$(QEMU_MEM)M,mem-path=/dev/shm,share=on
+	endif
+	QEMUFLAGS+=-numa node,memdev=mem
+	QEMUFLAGS+=$(foreach i,$(share_idx),-chardev socket,id=vfs$(i),path=$(call vfs_sock,$(i)) -device vhost-user-fs-pci,queue-size=1024,chardev=vfs$(i),tag=$(call vfs_tag,$(i)))
 endif
 
 ifeq ($(audio),no)
@@ -236,6 +271,12 @@ else ifeq ($(gpu),virtio)
 	else
 		QEMUFLAGS+=-vga none -device virtio-gpu
 	endif
+else ifeq ($(gpu),virtio-sdl)
+	ifeq ($(VGA_SUPPORTED),yes)
+		QEMUFLAGS+=-vga none -device virtio-vga -display sdl,show-cursor=on
+	else
+		QEMUFLAGS+=-vga none -device virtio-gpu -display sdl,show-cursor=on
+	endif
 else ifeq ($(gpu),virtio-gl)
 	ifeq ($(VGA_SUPPORTED),yes)
 		QEMUFLAGS+=-display gtk,gl=on -vga none -device virtio-vga-gl
@@ -245,7 +286,7 @@ else ifeq ($(gpu),virtio-gl)
 endif
 
 EXTRA_DISK=$(BUILD)/extra.img
-disk?=ata
+disk?=nvme
 ifeq ($(disk),ata)
 	# For i386, ata will use ided
 	# For aarch64 and x86_64, ata will use ahcid
@@ -311,7 +352,7 @@ endif
 
 .PHONY: qemu-deps
 
-qemu-deps: $(DISK)
+qemu-deps: $(DISK) $(VIRTIOFS_DEPS)
 
 ifeq ($(disk),usb)
 else ifeq ($(disk),sdcard)
@@ -333,7 +374,12 @@ qemu-deps: $(BUILD)/fw_vars.bin
 .PRECIOUS: $(BUILD)/fw_vars.bin
 $(BUILD)/fw_vars.bin: $(PFLASH1)
 	cp "$<" "$@"
+	chmod +w "$@"
 endif
+
+qemu-deps:
+	$(if $(PFLASH0_NEEDED),$(if $(PFLASH0),,$(error UEFI firmware needed but not found)),)
+	$(if $(PFLASH1_NEEDED),$(if $(PFLASH1),,$(error UEFI variables needed but not found)),)
 
 $(EXTRA_DISK):
 	truncate -s 1g $@
@@ -350,19 +396,10 @@ $(BUILD)/qemu_uboot.rom:
 	wget -O $@ https://gitlab.redox-os.org/Ivan/redox_firmware/-/raw/main/platform/qemu/qemu_arm64/u-boot-qemu-arm64.bin
 
 qemu: qemu-deps
-	$(QEMU) $(QEMUFLAGS)
-
-# You probably want to use disk=no when using the *_extra targets
-qemu_extra: qemu-deps
-	$(QEMU) $(QEMUFLAGS) \
-		-drive file=$(EXTRA_DISK),format=raw
-
-qemu_nvme_extra: qemu-deps
-	$(QEMU) $(QEMUFLAGS) \
-		-drive file=$(EXTRA_DISK),format=raw,if=none,id=drv1 -device nvme,drive=drv1,serial=NVME_EXTRA
-
-#additional steps for $(DISK) are required!!!
-qemu_raspi: qemu-deps
-	$(QEMU) -M raspi3b -smp 4,cores=1 \
-		-kernel $(FIRMWARE) \
-		-serial stdio -display none
+ifeq ($(wildcard $(MOUNT_DIR)),)
+	$(VIRTIOFS_RUN) $(QEMU) $(QEMUFLAGS)
+else
+	@echo "\033[1;38;5;196mDisk is mounted. Unmounting the disk...\033[0m";
+	$(MAKE) unmount
+	$(VIRTIOFS_RUN) $(QEMU) $(QEMUFLAGS)
+endif

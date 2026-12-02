@@ -2,4 +2,9 @@
 
 # This script print the recipe configuration
 
-cat $(target/release/find_recipe "$1")/recipe.*
+FILE=${2:-recipe.toml}
+
+RECIPE_PATH=$(make find.$1)
+RECIPE_PATH=${RECIPE_PATH//$'\r'/}
+
+cat "$RECIPE_PATH/$FILE"
