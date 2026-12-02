@@ -13,8 +13,5 @@ prompt = false
 [packages]
 redox-tests = {}
 benchmarks = {}
-<<<<<<< HEAD
 hello-redox = {}
 redox-ci-tests = {}
-=======
->>>>>>> upstream/master

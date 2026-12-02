@@ -87,11 +87,8 @@ pkgar = {}
 pkgutils = {}
 redoxfs = {}
 relibc = {}
-<<<<<<< HEAD
 redox-ci-tests = {}
 #resist = {} # Uses redox_syscall 0.2 which does not compile on riscv64gc
-=======
->>>>>>> upstream/master
 ripgrep = {}
 rustpython = {}
 #sdl1 = {} # not tested yet, netsurf is commented out

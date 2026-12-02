@@ -95,11 +95,8 @@ pop-icon-theme = {}
 python312 = {}
 redoxfs = {}
 relibc = {}
-<<<<<<< HEAD
 redox-ci-tests = {}
 resist = {}
-=======
->>>>>>> upstream/master
 ripgrep = {}
 rldd = {}
 rsync = {}

@@ -46,7 +46,6 @@ PREFIX_CONFIG=CI=1 REDOXER_USE_CLANG=0 COOKBOOK_CLEAN_BUILD=true COOKBOOK_CLEAN_
 
 prefix: $(PREFIX)/sysroot
 
-<<<<<<< HEAD
 PREFIX_STRIP=\
 	mkdir -p bin libexec "$(GCC_TARGET)/bin" && \
 	find bin libexec "$(GCC_TARGET)/bin" "$(GCC_TARGET)/lib" \
@@ -60,16 +59,6 @@ ifeq ($(PODMAN_BUILD),1)
 else
 	./target/release/repo fetch relibc
 	touch $(RELIBC_SOURCE)
-=======
-# Remove prefix builds and downloads
-prefix_clean:
-	rm -rf $(PREFIX)
-ifeq ($(PREFIX_BINARY),0)
-	rm -rf $(BINUTILS_TARGET) $(LIBTOOL_TARGET) $(GCC_TARGET) $(LIBSTDCXX_TARGET) $(RELIBC_FREESTANDING_TARGET)
-	rm -rf $(RELIBC_TARGET) $(LLVM_TARGET) $(RUST_TARGET) $(CLANG_TARGET) $(LLD_TARGET) $(LIBGMP_TARGET) $(LIBMPFR_TARGET)
-	rm -rf $(LIBMPC_TARGET) $(LIBZLIB_TARGET) $(LIBZSTD_TARGET) $(LIBSSL_TARGET) $(LIBHTTP2_TARGET) $(LIBCURL_TARGET)
-	rm -rf $(LIBGCC_TARGET) $(LIBCPP_TARGET) $(WASIP1_LIBC_TARGET)
->>>>>>> upstream/master
 endif
 
 # Remove relibc in sysroot and all statically linked recipes

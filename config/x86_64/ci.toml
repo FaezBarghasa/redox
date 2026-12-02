@@ -247,13 +247,9 @@ redox-games = {}
 redoxfs = {}
 relibc = {}
 relibc-tests = {}
-<<<<<<< HEAD
 redox-ci-tests = {}
 resist = {}
 #retroarch = {} # OS_TLSIndex not declared
-=======
-relibc-tests-bins = {}
->>>>>>> upstream/master
 ripgrep = {}
 rldd = {}
 rodioplay = {}
