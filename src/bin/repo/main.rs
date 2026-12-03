@@ -1034,7 +1034,7 @@ fn handle_push(recipes: &Vec<CookRecipe>, config: &CliConfig) -> Result<()> {
                 let config = PUSH_CONFIG.get().unwrap();
                 let install_path = &config.sysroot_dir;
                 let archive_path = item.recipe.stage_paths().1;
-                let install_index: pkg::PathIndex = install_path.as_path().into();
+                let install_index = pkg::PathIndex::from_base_path(install_path.to_path_buf());
                 let mut state = if !config.no_metadata {
                     Some(PackageState::from_sysroot(&install_index).map_err(Error::from)?)
                 } else {
