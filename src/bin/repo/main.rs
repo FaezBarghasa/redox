@@ -1034,8 +1034,9 @@ fn handle_push(recipes: &Vec<CookRecipe>, config: &CliConfig) -> Result<()> {
                 let config = PUSH_CONFIG.get().unwrap();
                 let install_path = &config.sysroot_dir;
                 let archive_path = item.recipe.stage_paths().1;
+                let install_index: pkg::PathIndex = install_path.as_path().into();
                 let mut state = if !config.no_metadata {
-                    Some(PackageState::from_sysroot(install_path).map_err(Error::from)?)
+                    Some(PackageState::from_sysroot(&install_index).map_err(Error::from)?)
                 } else {
                     None
                 };
@@ -1043,8 +1044,8 @@ fn handle_push(recipes: &Vec<CookRecipe>, config: &CliConfig) -> Result<()> {
                 if matches!(r, Ok(false)) && state.is_some() {
                     state
                         .unwrap()
-                        .to_sysroot(install_path)
-                        .map_err(|e| Error::from_io_error(e, "Extracting package"))?;
+                        .to_sysroot(&install_index)
+                        .map_err(|e| Error::Other(format!("Extracting package: {e}")))?;
                 }
                 r
             }
